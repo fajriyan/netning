@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Page } from "../../components/Layout";
 
 const DOWNLOAD_URL = "/testfiles/5MB.bin";
-const UPLOAD_URL = "https://postman-echo.com/post";
-const UPLOAD_SIZE_BYTES = 5 * 1024 * 1024;
+const UPLOAD_URLS = ["https://postman-echo.com/post", "https://httpbin.org/post"];
+const UPLOAD_SIZE_BYTES = 2 * 1024 * 1024;
+const UPLOAD_TIMEOUT_MS = 15000;
 
 const steps = [
   "Klik tombol Start test",
@@ -35,7 +36,7 @@ const buildResultPayload = ({
 }) => ({
   app: "IPV Speed Test",
   status,
-  completedAt: completedAt ?? new Date().toISOString(),
+  completedAt,
   metrics: {
     downloadMbps: downloadSpeed,
     uploadMbps: uploadSpeed,
@@ -157,6 +158,45 @@ const downloadTest = async (onProgress, signal) => {
   return (received * 8) / elapsed / (1024 * 1024);
 };
 
+const uploadTest = (url, blob, signal, onProgress) =>
+  new Promise((resolve, reject) => {
+    const startedAt = performance.now();
+    let lastMbps = null;
+    const xhr = new XMLHttpRequest();
+
+    xhr.open("POST", url, true);
+    xhr.timeout = UPLOAD_TIMEOUT_MS;
+
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable) return;
+      const elapsed = (performance.now() - startedAt) / 1000;
+      const mbps =
+        elapsed > 0 ? (event.loaded * 8) / elapsed / (1024 * 1024) : null;
+      if (Number.isFinite(mbps)) lastMbps = mbps;
+      onProgress(Math.round((event.loaded / event.total) * 100), mbps);
+    };
+
+    xhr.onload = () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(`HTTP ${xhr.status}`));
+        return;
+      }
+      if (Number.isFinite(lastMbps)) {
+        resolve(lastMbps);
+        return;
+      }
+      const elapsed = (performance.now() - startedAt) / 1000;
+      resolve(elapsed > 0 ? (blob.size * 8) / elapsed / (1024 * 1024) : null);
+    };
+
+    xhr.onerror = () => reject(new Error("Network / CORS error"));
+    xhr.ontimeout = () => reject(new Error("Timeout"));
+    xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
+
+    signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    xhr.send(blob);
+  });
+
 const SpeedTestPage = () => {
   const [downloadSpeed, setDownloadSpeed] = useState(null);
   const [uploadSpeed, setUploadSpeed] = useState(null);
@@ -184,6 +224,7 @@ const SpeedTestPage = () => {
   }, []);
 
   const reset = () => {
+    runIdRef.current += 1;
     downloadAbortRef.current?.abort();
     uploadAbortRef.current?.abort();
     downloadAbortRef.current = null;
@@ -243,56 +284,51 @@ const SpeedTestPage = () => {
       setDownloadProgress(100);
 
       await wait(180);
+      if (runIdRef.current !== runId) return;
 
       setStatus("Mengukur upload...");
-      const startedAt = performance.now();
-      const uploadMbps = await new Promise((resolve, reject) => {
-        const blob = createUploadBlob(UPLOAD_SIZE_BYTES);
-        const xhr = new XMLHttpRequest();
+      const blob = createUploadBlob(UPLOAD_SIZE_BYTES);
+      let uploadMbps = null;
+      let uploadError = null;
 
-        xhr.open("POST", UPLOAD_URL, true);
-        xhr.timeout = 20000;
-
-        xhr.upload.onprogress = (event) => {
-          if (!event.lengthComputable) return;
-          const percent = Math.round((event.loaded / event.total) * 100);
-          const elapsed = (performance.now() - startedAt) / 1000;
-          const mbps =
-            elapsed > 0 ? (event.loaded * 8) / elapsed / (1024 * 1024) : null;
-
-          if (runIdRef.current === runId) {
-            setUploadProgress(percent);
-            if (Number.isFinite(mbps)) {
-              setUploadSpeed(mbps);
-            }
-          }
-        };
-
-        xhr.onload = () => {
-          const elapsed = (performance.now() - startedAt) / 1000;
-          if (xhr.status >= 200 && xhr.status < 300 && elapsed > 0) {
-            resolve((blob.size * 8) / elapsed / (1024 * 1024));
-            return;
-          }
-          reject(new Error(`HTTP ${xhr.status}`));
-        };
-
-        xhr.onerror = () => reject(new Error("Network / CORS error"));
-        xhr.ontimeout = () => reject(new Error("Timeout"));
-
-        uploadController.signal.addEventListener("abort", () => xhr.abort(), {
-          once: true,
-        });
-
-        xhr.send(blob);
-      });
+      for (const url of UPLOAD_URLS) {
+        if (runIdRef.current !== runId) return;
+        try {
+          uploadMbps = await uploadTest(
+            url,
+            blob,
+            uploadController.signal,
+            (percent, mbps) => {
+              if (runIdRef.current !== runId) return;
+              setUploadProgress(percent);
+              if (Number.isFinite(mbps)) setUploadSpeed(mbps);
+            },
+          );
+          break;
+        } catch (error) {
+          if (error?.name === "AbortError") throw error;
+          uploadError = error;
+          setUploadProgress(0);
+          setUploadSpeed(null);
+        }
+      }
 
       if (runIdRef.current !== runId) return;
-      setUploadSpeed(uploadMbps);
-      setUploadProgress(100);
-      setStatus("Test selesai.");
+      if (uploadMbps === null || !Number.isFinite(uploadMbps)) {
+        setUploadSpeed("Error");
+        setUploadProgress(null);
+        setStatus(
+          `Test selesai (upload gagal: ${uploadError?.message || "endpoint tidak tersedia"}).`,
+        );
+      } else {
+        setUploadSpeed(uploadMbps);
+        setUploadProgress(100);
+        setStatus("Test selesai.");
+      }
+      setCompletedAt(new Date().toISOString());
       setLastUpdated(new Date().toLocaleTimeString("id-ID"));
     } catch (error) {
+      if (runIdRef.current !== runId) return;
       if (error?.name === "AbortError") {
         setStatus("Test dibatalkan.");
       } else {
@@ -310,6 +346,7 @@ const SpeedTestPage = () => {
   };
 
   const stopTest = () => {
+    runIdRef.current += 1;
     downloadAbortRef.current?.abort();
     uploadAbortRef.current?.abort();
     setStatus("Test dihentikan.");
