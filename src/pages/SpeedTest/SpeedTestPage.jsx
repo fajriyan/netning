@@ -5,6 +5,26 @@ const DOWNLOAD_URL = "/testfiles/5MB.bin";
 const UPLOAD_URLS = ["https://postman-echo.com/post", "https://httpbin.org/post"];
 const UPLOAD_SIZE_BYTES = 2 * 1024 * 1024;
 const UPLOAD_TIMEOUT_MS = 15000;
+const HISTORY_KEY = "speed-test-history";
+const HISTORY_LIMIT = 10;
+
+const readHistory = () => {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const saveHistory = (entries) => {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(entries));
+  } catch {
+    return;
+  }
+};
 
 const steps = [
   "Klik tombol Start test",
@@ -207,6 +227,7 @@ const SpeedTestPage = () => {
   const [isTesting, setIsTesting] = useState(false);
   const [lastUpdated, setLastUpdated] = useState("");
   const [completedAt, setCompletedAt] = useState(null);
+  const [history, setHistory] = useState(readHistory);
 
   const downloadAbortRef = useRef(null);
   const uploadAbortRef = useRef(null);
@@ -325,8 +346,22 @@ const SpeedTestPage = () => {
         setUploadProgress(100);
         setStatus("Test selesai.");
       }
-      setCompletedAt(new Date().toISOString());
-      setLastUpdated(new Date().toLocaleTimeString("id-ID"));
+      const finishedAt = new Date();
+      const finishedIso = finishedAt.toISOString();
+      setCompletedAt(finishedIso);
+      setLastUpdated(finishedAt.toLocaleTimeString("id-ID"));
+
+      const nextHistory = [
+        {
+          completedAt: finishedIso,
+          downloadMbps,
+          uploadMbps,
+          latencyMs: avgLatency,
+        },
+        ...history,
+      ].slice(0, HISTORY_LIMIT);
+      setHistory(nextHistory);
+      saveHistory(nextHistory);
     } catch (error) {
       if (runIdRef.current !== runId) return;
       if (error?.name === "AbortError") {
@@ -417,6 +452,12 @@ const SpeedTestPage = () => {
       "application/json",
     );
     setStatus("Hasil diunduh.");
+  };
+
+  const clearHistory = () => {
+    setHistory([]);
+    saveHistory([]);
+    setStatus("Riwayat dihapus.");
   };
 
   return (
@@ -542,6 +583,51 @@ const SpeedTestPage = () => {
             <p className="mt-5 text-sm text-muted">Rata-rata tiga ping.</p>
           </div>
         </div>
+      </div>
+
+      <div className="mx-auto w-full max-w-6xl border-y border-line px-4 py-10 sm:px-6 md:py-14">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-xl font-medium tracking-tight sm:text-2xl">
+            Riwayat
+          </h2>
+          <button
+            type="button"
+            onClick={clearHistory}
+            disabled={history.length === 0}
+            className="rounded-xl border border-line px-4 py-2.5 text-sm text-ink transition-colors hover:bg-surface active:translate-y-px disabled:opacity-50"
+          >
+            Hapus riwayat
+          </button>
+        </div>
+
+        <div className="mt-6 divide-y divide-line border-t border-line">
+          <div className="grid grid-cols-4 gap-2 py-3 text-[11px] uppercase tracking-[0.14em] text-muted">
+            <span>Waktu</span>
+            <span>Download (Mbps)</span>
+            <span>Upload (Mbps)</span>
+            <span>Latensi (ms)</span>
+          </div>
+          {history.length === 0 ? (
+            <p className="py-6 text-sm text-muted">
+              Belum ada riwayat. Jalankan test untuk menyimpan hasil.
+            </p>
+          ) : (
+            history.map((item, index) => (
+              <div
+                key={`${item.completedAt}-${index}`}
+                className="grid grid-cols-4 gap-2 py-3 font-mono text-xs text-ink sm:text-sm"
+              >
+                <span>{formatResultTimestamp(item.completedAt)}</span>
+                <span>{formatValue(item.downloadMbps)}</span>
+                <span>{formatValue(item.uploadMbps)}</span>
+                <span>{formatValue(item.latencyMs)}</span>
+              </div>
+            ))
+          )}
+        </div>
+        <p className="mt-4 text-sm text-muted">
+          Disimpan di browser ini, maksimal {HISTORY_LIMIT} hasil terakhir.
+        </p>
       </div>
 
       <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-10 px-4 py-14 sm:px-6 md:grid-cols-12 md:gap-12 md:py-20">
